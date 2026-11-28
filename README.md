@@ -55,6 +55,7 @@ bash setup.sh
   "ip_sources": [
     "https://ifconfig.me/ip",
     "https://api.ipify.org",
+    "https://myip.ipip.net",
     "https://ipv4.icanhazip.com",
     "https://checkip.amazonaws.com"
   ],
@@ -73,7 +74,7 @@ bash setup.sh
 | 字段 | 说明 |
 |------|------|
 | `allowed_ips` | 允许的外部 IP 列表 |
-| `ip_sources` | 可选，外部 IP 探测地址列表（按顺序回退） |
+| `ip_sources` | 可选，外部 IP 探测地址列表（并发探测，取第一个有效结果） |
 | `gui_apps` | 需要监控的 GUI 应用列表（`name` 用于通知显示，`bundle_id` 用于识别应用） |
 | `cli_commands` | 需要拦截的 CLI 命令（`allowed_subcommands` 中的子命令会跳过 IP 检查） |
 | `check_interval` | IP 检查间隔（秒） |
@@ -85,6 +86,25 @@ curl -fsS https://ifconfig.me/ip \
   || curl -fsS https://api.ipify.org \
   || curl -fsS https://ipv4.icanhazip.com
 ```
+
+### 探测行为
+
+- 探测使用系统代理设置（`scutil --proxy`）。如果开了代理软件，探测和浏览器走同一条链路；
+  没有 TUN、只有 HTTP 代理时也能正常探测。
+- 所有源并发探测，每源 6 秒超时；全部失败后再整体重试一轮。
+- 单次失败不会立即判定 `error`：连续 3 轮（约 90 秒）都探测失败才转为 `error` 并拦截，
+  避免几秒的网络抖动把应用杀掉。
+
+### 日志
+
+探测过程记录在 `~/.ip_guardian/ip_guardian.log`（1MB 轮转，保留 3 份）：
+
+```
+2026-11-28 13:03:31 INFO ip_guardian.ip_checker: ip=154.29.152.59 source=ifconfig.me status=allowed (1.8s)
+2026-11-28 13:03:31 INFO cli[claude]: ip=154.29.152.59 allowed
+```
+
+排查拦截问题时先看这个文件：`tail -f ~/.ip_guardian/ip_guardian.log`。
 
 查找应用的 Bundle ID：
 

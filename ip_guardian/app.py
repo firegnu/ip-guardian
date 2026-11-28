@@ -1,16 +1,22 @@
-"""IP Guardian - macOS menu bar app for IP-based app blocking."""
+"""IP Guardian - macOS menu bar app for IP-based app blocking.
 
+Version: 0.1.0
+"""
+
+import logging
 import os
 import sys
 import threading
 import subprocess
 import rumps
 
-from ip_guardian.config import load_config, get_config_path
+from ip_guardian.config import load_config, get_config_path, setup_logging
 from ip_guardian.ip_checker import IPChecker
 from ip_guardian.app_monitor import AppMonitor
 from ip_guardian.cli_guard import generate_wrappers
 from ip_guardian import autostart
+
+log = logging.getLogger(__name__)
 
 
 def _icons_dir():
@@ -133,6 +139,8 @@ class IPGuardianApp(rumps.App):
 
 
 def main():
+    setup_logging()
+    log.info("IP Guardian starting, config=%s", get_config_path())
     IPGuardianApp().run()
 
 

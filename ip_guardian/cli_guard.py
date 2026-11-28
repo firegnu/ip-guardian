@@ -14,12 +14,35 @@ WRAPPER_SCRIPT = '''#!/bin/bash
 REAL_CMD="{real_path}"
 ALLOWED_SUBS=({allowed_subs})
 IP_SOURCES=({ip_sources})
+ALLOWED_FILE="$HOME/.ip_guardian_allowed"
+LOG_FILE="$HOME/.ip_guardian/ip_guardian.log"
+CURL_OPTS=(-fsS --connect-timeout 3 --max-time 6)
+IPV4_RE='([0-9]{{1,3}}\\.){{3}}[0-9]{{1,3}}'
+
+# curl does not read the macOS system proxy, so add it by hand
+proxy_url=$(scutil --proxy 2>/dev/null | awk '
+  $1 == "HTTPSEnable" && $3 == "1" {{ https_on = 1 }}
+  $1 == "HTTPSProxy"  {{ https_host = $3 }}
+  $1 == "HTTPSPort"   {{ https_port = $3 }}
+  $1 == "HTTPEnable"  && $3 == "1" {{ http_on = 1 }}
+  $1 == "HTTPProxy"   {{ http_host = $3 }}
+  $1 == "HTTPPort"    {{ http_port = $3 }}
+  END {{
+    if (https_on && https_host && https_port) print "http://" https_host ":" https_port
+    else if (http_on && http_host && http_port) print "http://" http_host ":" http_port
+  }}')
+if [ -n "$proxy_url" ]; then
+  CURL_OPTS+=(--proxy "$proxy_url")
+fi
+
+log_entry() {{
+  mkdir -p "$(dirname "$LOG_FILE")"
+  printf '%s INFO cli[{cmd}]: %s\\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
+}}
 
 is_valid_ipv4() {{
   local ip="$1"
-  if [[ ! "$ip" =~ ^([0-9]{{1,3}}\\.){{3}}[0-9]{{1,3}}$ ]]; then
-    return 1
-  fi
+  [[ "$ip" =~ ^$IPV4_RE$ ]] || return 1
   local o1 o2 o3 o4
   IFS='.' read -r o1 o2 o3 o4 <<< "$ip"
   for octet in "$o1" "$o2" "$o3" "$o4"; do
@@ -30,6 +53,27 @@ is_valid_ipv4() {{
   return 0
 }}
 
+# Query every source in parallel and print the first valid answer
+fetch_ip() {{
+  local dir i=0 source candidate j
+  dir=$(mktemp -d) || return 1
+  for source in "${{IP_SOURCES[@]}}"; do
+    ( curl "${{CURL_OPTS[@]}}" "$source" 2>/dev/null | grep -oE "$IPV4_RE" | head -1 > "$dir/$i" ) &
+    i=$((i + 1))
+  done
+  wait
+  for ((j = 0; j < i; j++)); do
+    candidate=$(cat "$dir/$j" 2>/dev/null)
+    if is_valid_ipv4 "$candidate"; then
+      rm -rf "$dir"
+      echo "$candidate"
+      return 0
+    fi
+  done
+  rm -rf "$dir"
+  return 1
+}}
+
 # Allow whitelisted subcommands without IP check
 for sub in "${{ALLOWED_SUBS[@]}}"; do
   if [ "$1" = "$sub" ]; then
@@ -38,23 +82,23 @@ for sub in "${{ALLOWED_SUBS[@]}}"; do
 done
 
 current_ip=""
-for source in "${{IP_SOURCES[@]}}"; do
-  candidate_ip=$(curl -fsS --max-time 5 "$source" 2>/dev/null | tr -d '[:space:]')
-  if is_valid_ipv4 "$candidate_ip"; then
-    current_ip="$candidate_ip"
-    break
-  fi
+for attempt in 1 2; do
+  current_ip=$(fetch_ip)
+  [ -n "$current_ip" ] && break
 done
 
 if [ -z "$current_ip" ]; then
-  echo "\\033[33m[IP Guardian] Cannot check IP, {cmd} is blocked.\\033[0m"
+  printf '%b\\n' "\\033[33m[IP Guardian] Cannot check IP, {cmd} is blocked.\\033[0m"
+  log_entry "cannot check ip, blocked"
   osascript -e 'display notification "Cannot check IP, {cmd} is blocked." with title "IP Guardian" subtitle "{cmd} blocked"' &
   exit 1
 fi
-if grep -qxF "$current_ip" ~/.ip_guardian_allowed 2>/dev/null; then
+if grep -qxF "$current_ip" "$ALLOWED_FILE" 2>/dev/null; then
+  log_entry "ip=$current_ip allowed"
   exec "$REAL_CMD" "$@"
 else
-  echo "\\033[31m[IP Guardian] IP ($current_ip) not allowed, {cmd} is blocked.\\033[0m"
+  printf '%b\\n' "\\033[31m[IP Guardian] IP ($current_ip) not allowed, {cmd} is blocked.\\033[0m"
+  log_entry "ip=$current_ip not allowed, blocked"
   osascript -e "display notification \\"IP ($current_ip) not allowed.\\" with title \\"IP Guardian\\" subtitle \\"{cmd} blocked\\"" &
   exit 1
 fi
